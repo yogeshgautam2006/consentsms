@@ -1,0 +1,85 @@
+﻿services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: consentsms_db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgrespassword}
+      POSTGRES_DB: ${POSTGRES_DB:-consentsms}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    networks:
+      - consentsms_internal
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres}"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  backend:
+    build:
+      context: ../backend
+      dockerfile: Dockerfile
+    container_name: consentsms_backend
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      - DATABASE_URL=postgresql+asyncpg://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgrespassword}@postgres:5432/${POSTGRES_DB:-consentsms}
+      - JWT_SECRET=${JWT_SECRET:-production_super_secret_jwt_key_consentsms_32bytes}
+      - DEVICE_TOKEN_SECRET=${DEVICE_TOKEN_SECRET:-device_hmac_secret_key_minimum_32_bytes_long}
+      - SMS_RETENTION_DAYS=${SMS_RETENTION_DAYS:-30}
+      - ENVIRONMENT=${ENVIRONMENT:-production}
+      - CORS_ORIGINS=${CORS_ORIGINS:-["https://app.${DOMAIN}"]}
+      - RATE_LIMIT_ENABLED=${RATE_LIMIT_ENABLED:-true}
+    networks:
+      - consentsms_internal
+      - consentsms_public
+
+  dashboard:
+    build:
+      context: ../dashboard
+      dockerfile: Dockerfile
+    container_name: consentsms_dashboard
+    restart: unless-stopped
+    depends_on:
+      - backend
+    environment:
+      - VITE_API_BASE_URL=${VITE_API_BASE_URL:-https://api.${DOMAIN}}
+      - VITE_WS_BASE_URL=${VITE_WS_BASE_URL:-wss://api.${DOMAIN}}
+    networks:
+      - consentsms_public
+
+  caddy:
+    image: caddy:2.8-alpine
+    container_name: consentsms_caddy
+    restart: unless-stopped
+    depends_on:
+      - backend
+      - dashboard
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      - DOMAIN=${DOMAIN:-example.com}
+      - LETSENCRYPT_EMAIL=${LETSENCRYPT_EMAIL:-admin@example.com}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks:
+      - consentsms_public
+
+networks:
+  consentsms_internal:
+    internal: true
+  consentsms_public:
+    driver: bridge
+
+volumes:
+  postgres_data:
+  caddy_data:
+  caddy_config:
